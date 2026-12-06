@@ -1096,6 +1096,43 @@ class BrowserAgent:
 
     # -- consumption ---------------------------------------------------------
 
+    def reset_connection(self) -> None:
+        """Forget everything that belonged to the page we just lost.
+
+        Called before a reconnect. The queues the pipeline reads are kept (they
+        hold real audio), while the notes, tracks and presence flags of the dead
+        page go away so the new one starts from a clean state.
+        """
+        if self._sync_task is not None:
+            self._sync_task.cancel()
+            self._sync_task = None
+        self._tracks.clear()
+        self._strikes.clear()
+        self._started_s.clear()
+        self._last_audio_s.clear()
+        self._alerted.clear()
+        self._remote_names = []
+        self._names_available = False
+        self.human_present = False
+        self.crashed = False
+        self.crash_reason = None
+        self.notes = []
+
+        # Audio queued by the dead page would be re-registered as new tracks on
+        # the next read, and those stale tracks would hold the participants'
+        # names — that is exactly how the returning people came back as
+        # "Анна Соколова (2)". The queue holds a couple of seconds, and the
+        # pipeline flushes what was already buffered, so dropping it is cheap.
+        dropped = 0
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+                dropped += 1
+            except asyncio.QueueEmpty:  # pragma: no cover - race with the reader
+                break
+        if dropped:
+            log.info("agent: dropped %d stale audio chunk(s) from the lost page", dropped)
+
     async def chunks(self) -> Any:
         while True:
             yield await self._queue.get()

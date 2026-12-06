@@ -7,6 +7,7 @@ log. Nothing in here knows about HTTP or the UI.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -39,6 +40,27 @@ FACE_FAST_ATTEMPTS = 12
 FACE_SLOW_INTERVAL_S = 30.0
 #: Announce "без камеры" only after this long with no frame at all.
 FACE_ABSENCE_AFTER_S = 240.0
+#: A browser page dies for boring reasons: a crash, a lost network, a rebooted
+#: laptop. Losing the meeting over that is not acceptable for a recorder, so the
+#: agent re-enters by itself a few times before it gives up.
+DEFAULT_RECONNECT_ATTEMPTS = 3
+DEFAULT_RECONNECT_DELAY_S = 5.0
+
+
+def reconnect_attempts() -> int:
+    try:
+        return max(0, int(os.environ.get("TRANSCRIBE_RECONNECT_ATTEMPTS", DEFAULT_RECONNECT_ATTEMPTS)))
+    except ValueError:
+        return DEFAULT_RECONNECT_ATTEMPTS
+
+
+def reconnect_delay(attempt: int) -> float:
+    """Linear backoff: 5 s, 10 s, 15 s — slow enough not to hammer the product."""
+    try:
+        base = max(0.0, float(os.environ.get("TRANSCRIBE_RECONNECT_DELAY_S", DEFAULT_RECONNECT_DELAY_S)))
+    except ValueError:
+        base = DEFAULT_RECONNECT_DELAY_S
+    return base * attempt
 #: A new picture must be this much better to replace the current one.
 FACE_CONFIDENCE_STEP = 0.08
 
@@ -211,14 +233,14 @@ class JazzPipeline:
                     break
                 await asyncio.sleep(0.5)
                 if not self.agent.is_alive():
-                    # Hanging here would look like a frozen demo: the browser is
-                    # gone and no audio will ever arrive again.
+                    if await self._reconnect(at):
+                        continue
                     lost_browser = True
                     await emit(
                         p.ev_notice(
                             at(),
                             f"Браузер агента закрылся ({self.agent.crash_reason or 'страница недоступна'}) — "
-                            "транскрибация прервана.",
+                            "переподключиться не удалось, транскрибация прервана.",
                             "warn",
                         )
                     )
@@ -226,6 +248,10 @@ class JazzPipeline:
                 if await self._room_is_empty(at()):
                     break
                 if reader.done():
+                    # The audio stream died without the page noticing: same cure.
+                    if await self._reconnect(at):
+                        reader = asyncio.create_task(self._read_audio())
+                        continue
                     break
         finally:
             reader.cancel()
@@ -742,6 +768,69 @@ class JazzPipeline:
         self._face_tasks.append(task)
         self._face_by_participant[target_id] = task
         return True
+
+    async def _reset_tracks_after_disconnect(self) -> None:
+        """Drop per-page state but keep who these people are.
+
+        Names, ids and the fact that somebody already spoke must survive: the
+        same people rejoin a moment later and their transcript continues instead
+        of starting a second "Адель (2)". Whatever was already buffered for
+        recognition is published first, so the last words before the crash are
+        not lost.
+        """
+        for track_id, asr in list(self._asr.items()):
+            with contextlib.suppress(Exception):
+                await self._publish(track_id, await asyncio.to_thread(asr.flush))
+        for task in self._face_tasks:
+            task.cancel()
+        self._face_tasks.clear()
+        self._face_by_participant.clear()
+        self._asr.clear()
+        self._participants.clear()
+        self._participant_state.clear()
+        self._live.clear()
+        self._track_start_ms.clear()
+        self._last_final.clear()
+        self.agent.reset_connection()
+
+    async def _reconnect(self, at: Any) -> bool:
+        """Re-enter the room after the page died; True when the agent is back."""
+        assert self._emit is not None
+        attempts = reconnect_attempts()
+        if attempts <= 0:
+            return False
+        reason = getattr(self.agent, "crash_reason", None) or "страница недоступна"
+        for attempt in range(1, attempts + 1):
+            delay = reconnect_delay(attempt)
+            await self._emit(
+                p.ev_notice(
+                    at(),
+                    f"Связь с браузером потеряна ({reason}). Переподключаюсь: "
+                    f"попытка {attempt} из {attempts} через {delay:.0f} с.",
+                    "warn",
+                )
+            )
+            if delay > 0:
+                await asyncio.sleep(delay)
+            await self._reset_tracks_after_disconnect()
+            with contextlib.suppress(Exception):
+                await self.agent.close()
+            try:
+                await self.agent.start()
+            except Exception as error:  # noqa: BLE001 - the next attempt may work
+                log.warning("reconnect %d/%d failed: %s", attempt, attempts, describe_error(error))
+                continue
+            if not self.agent.is_alive():
+                # A page that closes again immediately is not a recovery: without
+                # this check a dead agent would loop through every attempt.
+                log.warning("reconnect %d/%d: agent is not alive after start", attempt, attempts)
+                continue
+            log.info("agent reconnected on attempt %d", attempt)
+            await self._emit(
+                p.ev_notice(at(), "Агент вернулся в комнату; транскрипт продолжается.")
+            )
+            return True
+        return False
 
     async def _publish(self, track_id: str, events: list[ASREvent]) -> None:
         assert self._emit is not None

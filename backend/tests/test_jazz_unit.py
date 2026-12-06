@@ -90,8 +90,13 @@ def test_model_is_shared_between_pipelines() -> None:
     assert first.runner is second.runner
 
 
-def test_pipeline_fails_fast_when_the_browser_dies() -> None:
-    """A closed page must end the session, not hang until someone clicks stop."""
+def test_pipeline_fails_fast_when_the_browser_dies(monkeypatch) -> None:
+    """A closed page must end the session, not hang until someone clicks stop.
+
+    Reconnecting is a separate feature; here it is switched off so the test sees
+    the give-up path immediately.
+    """
+    monkeypatch.setenv("TRANSCRIBE_RECONNECT_ATTEMPTS", "0")
     pipeline = JazzPipeline("https://jazz.sber.ru/meeting/x", agent=DeadAgent())
     events: list[dict[str, Any]] = []
 
@@ -108,7 +113,8 @@ def test_pipeline_fails_fast_when_the_browser_dies() -> None:
     assert any("Браузер агента закрылся" in message for message in notices), notices
 
 
-def test_pipeline_explains_a_join_without_tracks() -> None:
+def test_pipeline_explains_a_join_without_tracks(monkeypatch) -> None:
+    monkeypatch.setenv("TRANSCRIBE_RECONNECT_ATTEMPTS", "0")
     pipeline = JazzPipeline("https://jazz.sber.ru/meeting/x", agent=DeadAgent("page closed"))
     events: list[dict[str, Any]] = []
 
