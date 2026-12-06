@@ -23,7 +23,7 @@
 | **Запись**: WAV по каждому участнику + архив «всё в ZIP» | |
 | **История**: серверный поиск по репликам, удаление встречи с файлами | |
 | **Интерфейс**: светлая/тёмная тема, адаптив до 420 px | |
-| Тесты: 244 юнит/API + 2 сквозных «браузер → PCM → текст» | |
+| Тесты: 254 юнит/API + 2 сквозных «браузер → PCM → текст» | |
 | **Приёмка** одной командой: `tools/acceptance.py` — 26/26, UI — 40/40 | |
 
 Сценарий показа на собеседовании и ответы на неудобные вопросы — в [docs/DEMO.md](docs/DEMO.md).
@@ -582,7 +582,7 @@ cd backend; ..\.venv\Scripts\python.exe -m pytest tests -q
 # VAD и сегментация: синтетическое аудио, без модели и браузера
 cd backend; ..\.venv\Scripts\python.exe -m pytest tests\test_asr_detector.py -q
 
-# Участники и запись: имена, выходы, тишина в микрофоне, WAV, поиск, ZIP (244 тестов всего)
+# Участники и запись: имена, выходы, тишина в микрофоне, WAV, поиск, ZIP (254 тестов всего)
 cd backend; ..\.venv\Scripts\python.exe -m pytest tests\test_capture_participants.py -q
 
 # Сквозной тест: браузер → дорожки → PCM → VAD → Whisper → протокол.
@@ -637,7 +637,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\make_speech.ps1 `
 ## Проверки: что и как запускается
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest backend\tests -q   # 252 теста
+.\.venv\Scripts\python.exe -m pytest backend\tests -q   # 254 теста
 .\.venv\Scripts\python.exe -m ruff check backend tools scripts
 ```
 
