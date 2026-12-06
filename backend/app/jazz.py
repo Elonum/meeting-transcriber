@@ -458,6 +458,23 @@ class JazzPipeline:
                 continue
             await self._publish(chunk.track_id, events)
 
+    def adopt_existing(self, participants: list[dict[str, Any]]) -> None:
+        """Continue an interrupted meeting: keep its people and their ids.
+
+        Without this a resumed session would number its participants from p-1
+        again and overwrite the records the previous run already wrote.
+        """
+        for record in participants:
+            if record.get("role") == "bot":
+                continue
+            name = str(record.get("display_name") or "").strip()
+            if name:
+                self._by_name[name] = record
+            self._by_id[record["id"]] = record
+            match = re.fullmatch(r"p-(\d+)", record["id"])
+            if match:
+                self._index = max(self._index, int(match.group(1)))
+        log.info("resume: adopted %d participant(s)", len(self._by_id))
     def _claim_participant(self, name: str) -> dict[str, Any]:
         """Find the participant for a display name, creating one when needed.
 

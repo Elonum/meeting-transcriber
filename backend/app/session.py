@@ -71,6 +71,9 @@ class Session:
 
         self.state: str = p.CONNECTING
         self.error: str | None = None
+        #: True when the process died in the middle of this meeting. The state is
+        #: FAILED for history, but the operator may ask to continue on startup.
+        self.interrupted = False
         self.participants: dict[str, dict[str, Any]] = {}
         self.segments: dict[str, dict[str, Any]] = {}
 
@@ -248,6 +251,11 @@ class Session:
     # -- lifecycle -----------------------------------------------------------
 
     async def start(self, *, speed: float = 1.0) -> None:
+        adopt = getattr(self.pipeline, "adopt_existing", None)
+        if callable(adopt) and self.participants:
+            # Continuing a meeting: keep the people and their ids, otherwise the
+            # new run would start numbering at p-1 and overwrite them.
+            adopt(list(self.participants.values()))
         self._task = asyncio.create_task(self._run(speed), name=f"session-{self.id}")
 
     async def _run(self, speed: float) -> None:
@@ -396,9 +404,11 @@ class SessionManager:
                     and session.start_at_ms > p.now_ms()
                 )
                 if session.state not in p.TERMINAL_STATES and not still_booked:
-                    # The process died mid-session; nothing can resume it.
+                    # The process died mid-session. It is recorded as failed and
+                    # marked, so an opt-in resume can pick it up again.
                     session.state = p.FAILED
                     session.error = session.error or "прервано перезапуском сервера"
+                    session.interrupted = True
                 self.sessions[session.id] = session
                 loaded += 1
             except Exception:  # noqa: BLE001 - a broken folder must not block startup

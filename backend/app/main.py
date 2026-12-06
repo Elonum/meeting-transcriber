@@ -85,6 +85,11 @@ configure_logging()
 manager = SessionManager(DATA_DIR)
 
 
+def resume_on_start() -> bool:
+    """Continue meetings that were interrupted by a restart (opt-in)."""
+    return os.environ.get("TRANSCRIBE_RESUME_ON_START", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     loaded = manager.load_from_disk()
@@ -102,6 +107,22 @@ async def lifespan(_: FastAPI):
         )
         await session.start(speed=float(session.options.get("speed", 1.0)))
         log.info("re-armed scheduled session %s", session.id)
+    if resume_on_start():
+        for session in list(manager.sessions.values()):
+            if not session.interrupted:
+                continue
+            log.info("resume: continuing session %s", session.id)
+            session.pipeline = _build_pipeline(
+                session.meeting_url,
+                pipeline="jazz",
+                headless=bool(session.options.get("headless", True)),
+                model=str(session.options.get("model", "large-v3-turbo")),
+                speed=float(session.options.get("speed", 1.0)),
+                password=session.options.get("password"),
+                language=session.options.get("language"),
+            )
+            await session.start(speed=float(session.options.get("speed", 1.0)))
+
     if retention.retention_days():
         log.info("retention: keeping meetings for %d day(s)", retention.retention_days())
     sweeper = asyncio.create_task(retention.run_forever(manager))
