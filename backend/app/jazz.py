@@ -51,9 +51,13 @@ DEFAULT_ROOM_WATCHDOG_S = 60.0
 
 def room_watchdog_timeout() -> float:
     try:
-        return max(0.0, float(os.environ.get("TRANSCRIBE_ROOM_WATCHDOG_S", DEFAULT_ROOM_WATCHDOG_S)))
+        value = float(os.environ.get("TRANSCRIBE_ROOM_WATCHDOG_S", DEFAULT_ROOM_WATCHDOG_S))
     except ValueError:
+        log.warning("room watchdog: not a number, using %s", DEFAULT_ROOM_WATCHDOG_S)
         return DEFAULT_ROOM_WATCHDOG_S
+    if value < 0:
+        return 0.0
+    return value
 
 
 def reconnect_attempts() -> int:

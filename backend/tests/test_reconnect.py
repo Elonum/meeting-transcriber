@@ -258,3 +258,15 @@ def test_the_watchdog_can_be_disabled(monkeypatch) -> None:
         return await pipeline._room_watchdog(lambda: 999_000)
 
     assert run(scenario()) is False
+
+def test_the_watchdog_survives_a_bad_setting(monkeypatch) -> None:
+    from app.jazz import room_watchdog_timeout
+
+    monkeypatch.setenv("TRANSCRIBE_ROOM_WATCHDOG_S", "много")
+    assert room_watchdog_timeout() == 60.0
+
+    monkeypatch.setenv("TRANSCRIBE_ROOM_WATCHDOG_S", "-5")
+    assert room_watchdog_timeout() == 0.0, "a negative value must not arm the watchdog"
+
+    monkeypatch.setenv("TRANSCRIBE_ROOM_WATCHDOG_S", "15")
+    assert room_watchdog_timeout() == 15.0
