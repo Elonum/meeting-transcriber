@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from app import protocol as p
+from app.asr import ASREvent
 from app.capture import ParticipantUpdate
 from app.identity import IdentityBook
 from app.jazz import JazzPipeline
@@ -212,3 +213,28 @@ def test_merging_keeps_every_line(tmp_path) -> None:
     assert "p-2" not in session.participants, "the spare record is gone"
     assert [segment["participant_id"] for segment in session.segments.values()] == ["p-1"]
     assert len(session.final_segments()) == 1, "no words were lost"
+
+
+def test_segments_carry_the_arrival_time() -> None:
+    """Without it there is no way to measure how late the text appears."""
+
+    async def scenario() -> list[dict[str, Any]]:
+        pipeline, events = make_pipeline()
+        await pipeline._register_track("t1", "Адель")
+        await pipeline._publish(
+            "t1",
+            [
+                ASREvent(kind="final", text="привет", start_ms=1000, end_ms=2500),
+                ASREvent(kind="partial", text="при", start_ms=2600, end_ms=3000),
+            ],
+        )
+        return events
+
+    payloads = [event["segment"] for event in run(scenario()) if event["type"] == "segment"]
+
+    assert payloads, "nothing was published"
+    for payload in payloads:
+        assert "arrival_ms" in payload
+        # The value is wall-clock based, so in a test with frozen time it is near
+        # zero; what matters is that every segment carries it.
+        assert isinstance(payload["arrival_ms"], int) and payload["arrival_ms"] >= 0

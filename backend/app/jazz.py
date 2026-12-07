@@ -931,6 +931,9 @@ class JazzPipeline:
                             "final": False,
                             "confidence": None,
                             "language": event.language,
+                            # When the text actually appeared: without it the
+                            # end-to-end lag cannot be measured at all.
+                            "arrival_ms": p.now_ms() - self._clock_start,
                         },
                     )
                 )
@@ -956,6 +959,7 @@ class JazzPipeline:
                             "final": True,
                             "confidence": None,
                             "language": event.language,
+                            "arrival_ms": p.now_ms() - self._clock_start,
                         },
                     )
                 )
