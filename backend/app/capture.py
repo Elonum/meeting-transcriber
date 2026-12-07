@@ -1096,6 +1096,10 @@ class BrowserAgent:
 
     # -- consumption ---------------------------------------------------------
 
+    def has_live_tracks(self) -> bool:
+        """True while at least one participant's audio is actually arriving."""
+        return any(info.present for info in self._tracks.values())
+
     def reset_connection(self) -> None:
         """Forget everything that belonged to the page we just lost.
 

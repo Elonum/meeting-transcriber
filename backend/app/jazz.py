@@ -45,6 +45,15 @@ FACE_ABSENCE_AFTER_S = 240.0
 #: agent re-enters by itself a few times before it gives up.
 DEFAULT_RECONNECT_ATTEMPTS = 3
 DEFAULT_RECONNECT_DELAY_S = 5.0
+#: People are listed but no audio arrives for this long: the media layer is dead.
+DEFAULT_ROOM_WATCHDOG_S = 60.0
+
+
+def room_watchdog_timeout() -> float:
+    try:
+        return max(0.0, float(os.environ.get("TRANSCRIBE_ROOM_WATCHDOG_S", DEFAULT_ROOM_WATCHDOG_S)))
+    except ValueError:
+        return DEFAULT_ROOM_WATCHDOG_S
 
 
 def reconnect_attempts() -> int:
@@ -154,6 +163,10 @@ class JazzPipeline:
         #: Last final per track, to drop a phrase the decoder emits twice.
         self._last_final: dict[str, tuple[str, int]] = {}
         self._saw_human = False
+        self._saw_tracks = False
+        self._silent_room_since: float | None = None
+        self._saw_tracks = False
+        self._silent_room_since: float | None = None
         self._empty_since: float | None = None
 
     # -- lifecycle -----------------------------------------------------------
@@ -245,6 +258,8 @@ class JazzPipeline:
                         )
                     )
                     break
+                if await self._room_watchdog(at()):
+                    continue
                 if await self._room_is_empty(at()):
                     break
                 if reader.done():
@@ -445,6 +460,7 @@ class JazzPipeline:
             self._stats["chunks"] += 1
             self._stats["bytes"] += len(chunk.pcm)
 
+            self._saw_tracks = True
             if chunk.track_id not in self._asr:
                 await self._register_track(chunk.track_id, chunk.participant_name)
 
@@ -809,6 +825,43 @@ class JazzPipeline:
         self._track_start_ms.clear()
         self._last_final.clear()
         self.agent.reset_connection()
+
+    async def _room_watchdog(self, at: Any) -> bool:
+        """People are listed but no track is alive: the room view is a lie.
+
+        A browser can stay "inside" a meeting while its media layer is dead, and
+        then the transcript simply stops with no error. If the participant list
+        says somebody is here and no track has been alive for the timeout, the
+        page is treated as broken and re-entered.
+        """
+        timeout = room_watchdog_timeout()
+        if timeout <= 0 or not self._saw_tracks:
+            return False
+        if self.agent.has_live_tracks() or not self.agent.human_present:
+            self._silent_room_since = None
+            return False
+        now = at() / 1000
+        if self._silent_room_since is None:
+            self._silent_room_since = now
+            return False
+        if now - self._silent_room_since < timeout:
+            return False
+        self._silent_room_since = None
+        await self._emit(
+            p.ev_notice(
+                at(),
+                f"Участники в комнате есть, но ни одна дорожка не жива уже {int(timeout)} с — "
+                "перезахожу в встречу.",
+                "warn",
+            )
+        )
+        self._mark_broken()
+        return await self._reconnect(at)
+
+    def _mark_broken(self) -> None:
+        """Make is_alive() report False so the loop takes the reconnect path."""
+        self.agent.crashed = True
+        self.agent.crash_reason = "нет живых дорожек"
 
     async def _reconnect(self, at: Any) -> bool:
         """Re-enter the room after the page died; True when the agent is back."""

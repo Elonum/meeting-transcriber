@@ -40,6 +40,9 @@ class FlakyAgent:
         if self.start_calls <= self.fail_times:
             raise RuntimeError("join failed")
 
+    def has_live_tracks(self) -> bool:
+        return any(getattr(info, "present", False) for info in self._tracks.values())
+
     def reset_connection(self) -> None:
         self.reset_calls += 1
         self._tracks.clear()
@@ -201,3 +204,57 @@ def test_buffered_speech_is_published_before_the_reset() -> None:
 
     segments = [event["segment"]["text"] for event in events if event["type"] == "segment"]
     assert segments == ["последняя фраза"]
+
+
+def test_the_watchdog_fires_when_people_are_listed_but_no_track_lives(monkeypatch) -> None:
+    """A browser can stay in the room with a dead media layer: no error, no text."""
+    monkeypatch.setenv("TRANSCRIBE_ROOM_WATCHDOG_S", "60")
+    monkeypatch.setenv("TRANSCRIBE_RECONNECT_ATTEMPTS", "1")
+
+    async def scenario() -> tuple[bool, list[dict[str, Any]]]:
+        agent = FlakyAgent()
+        agent.human_present = True
+        pipeline, events = make_pipeline(agent)
+        pipeline._saw_tracks = True
+        kept = {"t": 0}
+
+        def at() -> int:
+            kept["t"] += 61_000
+            return kept["t"]
+
+        # The first call starts the timer, the second one sees it expire.
+        await pipeline._room_watchdog(at)
+        return await pipeline._room_watchdog(at), events
+
+    fired, events = run(scenario())
+
+    assert fired is True, "the dead media layer must be noticed"
+    messages = [event["message"] for event in events if event["type"] == "notice"]
+    assert any("ни одна дорожка не жива" in message for message in messages)
+
+
+def test_the_watchdog_stays_quiet_while_audio_flows(monkeypatch) -> None:
+    monkeypatch.setenv("TRANSCRIBE_ROOM_WATCHDOG_S", "60")
+
+    async def scenario() -> bool:
+        agent = FlakyAgent()
+        agent.human_present = True
+        agent._tracks["t1"] = type("T", (), {"present": True})()
+        pipeline, _events = make_pipeline(agent)
+        pipeline._saw_tracks = True
+        return await pipeline._room_watchdog(lambda: 120_000)
+
+    assert run(scenario()) is False
+
+
+def test_the_watchdog_can_be_disabled(monkeypatch) -> None:
+    monkeypatch.setenv("TRANSCRIBE_ROOM_WATCHDOG_S", "0")
+
+    async def scenario() -> bool:
+        agent = FlakyAgent()
+        agent.human_present = True
+        pipeline, _events = make_pipeline(agent)
+        pipeline._saw_tracks = True
+        return await pipeline._room_watchdog(lambda: 999_000)
+
+    assert run(scenario()) is False
