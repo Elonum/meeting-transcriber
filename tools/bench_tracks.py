@@ -109,7 +109,7 @@ def run_case(tracks: int, seconds: int) -> dict:
     finals = [e for e in events if e["type"] == "segment" and e["segment"].get("final")]
     # Lag is what the operator feels: when the words appeared minus when they ended.
     lags = [
-        e["at_ms"] - (e["segment"].get("end_ms") or e["segment"].get("start_ms") or 0)
+        (e["segment"].get("arrival_ms") or e["at_ms"]) - (e["segment"].get("end_ms") or e["segment"].get("start_ms") or 0)
         for e in finals
         if e["at_ms"] and (e["segment"].get("end_ms") or e["segment"].get("start_ms"))
     ]

@@ -424,6 +424,10 @@ class WhisperRunner:
         self._prompt_tokens = prompt_tokens(prompt)
         self.resolved: str | None = None
         self._model: Any = None
+        #: faster-whisper can run several audio windows at once; on a busy GPU
+        #: this is the difference between keeping up and dropping speech.
+        self._batched: Any = None
+        self.batch_size = int(os.environ.get("TRANSCRIBE_ASR_BATCH", "8") or 8)
         self._lock = threading.Lock()  # guards lazy model construction
         self._infer_lock = threading.Lock()  # ctranslate2 is not thread-safe
 
@@ -487,22 +491,51 @@ class WhisperRunner:
         with self._infer_lock:
             return self._run(audio, beam_size=self.beam_size, language=language)
 
+    def _batched_engine(self, model: Any) -> Any:
+        """The batching wrapper, or None when the version does not have one.
+
+        Batching runs several 30 s windows in one forward pass. For a single
+        participant it barely matters; with three or four tracks sharing one GPU
+        it is the difference between keeping up and dropping audio.
+        """
+        if self.batch_size <= 1:
+            return None
+        if self._batched is not None:
+            return self._batched
+        try:
+            from faster_whisper import BatchedInferencePipeline  # noqa: PLC0415
+
+            self._batched = BatchedInferencePipeline(model=model)
+            log.info("asr: batched inference enabled (batch_size=%d)", self.batch_size)
+        except Exception:  # noqa: BLE001 - older faster-whisper, stay single-window
+            log.debug("asr: batching is not available", exc_info=True)
+            return None
+        return self._batched
+
     def _run(self, audio: np.ndarray, *, beam_size: int, language: str | None) -> Transcript:
         model = self.ensure()
+        engine = self._batched_engine(model)
         # A configured language wins: the operator asked for it explicitly.
         target = self.language or language
-        segments, info = model.transcribe(
-            audio,
-            language=target,
-            beam_size=beam_size,
-            vad_filter=False,  # VAD already ran upstream
-            condition_on_previous_text=False,
-            without_timestamps=True,
-            no_speech_threshold=0.6,
-            log_prob_threshold=-1.0,
-            compression_ratio_threshold=2.4,
-            initial_prompt=self.prompt,
-        )
+        kwargs = {
+            "language": target,
+            "vad_filter": False,  # VAD already ran upstream
+            "condition_on_previous_text": False,
+            "without_timestamps": True,
+            "no_speech_threshold": 0.6,
+            "log_prob_threshold": -1.0,
+            "compression_ratio_threshold": 2.4,
+            "initial_prompt": self.prompt,
+        }
+        if engine is not None:
+            try:
+                segments, info = engine.transcribe(audio, batch_size=self.batch_size, **kwargs)
+            except Exception:  # noqa: BLE001 - batching is an optimisation, never a requirement
+                log.warning("batched inference failed, falling back to one window at a time", exc_info=True)
+                self._batched = None
+                segments, info = model.transcribe(audio, beam_size=beam_size, **kwargs)
+        else:
+            segments, info = model.transcribe(audio, beam_size=beam_size, **kwargs)
         kept: list[str] = []
         for segment in segments:
             if segment_is_noise(segment):
